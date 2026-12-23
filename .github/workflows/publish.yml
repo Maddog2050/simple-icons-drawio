@@ -9,7 +9,7 @@ on:
         type: boolean
         default: false
 
-concurrency: release
+concurrency: ${{ inputs.dry_run && format('release-dry-{0}', github.run_id) || 'release' }}
 
 jobs:
   build:
@@ -62,16 +62,16 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish:
+  verify:
     needs: build
     if: needs.build.outputs.version && needs.build.outputs.artifact
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          persist-credentials: ${{ github.ref == 'refs/heads/main' && !inputs.dry_run }}
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           artifact-ids: ${{ needs.build.outputs.artifact }}
@@ -80,16 +80,45 @@ jobs:
       - name: Verify downloaded libraries
         working-directory: ${{ runner.temp }}/libraries
         run: python3 -I "$GITHUB_WORKSPACE/scripts/validate-libraries.py"
+
+  publish:
+    needs: [build, verify]
+    if: github.ref == 'refs/heads/main' && !inputs.dry_run
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/libraries
       - name: Update main and publish library
-        if: github.ref == 'refs/heads/main' && !inputs.dry_run
         env:
           VERSION: ${{ needs.build.outputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          # A retry may already include our version bump. Never overwrite newer build inputs.
+          git merge-base --is-ancestor "$GITHUB_SHA" HEAD
+          git show "$GITHUB_SHA:package.json" > "$RUNNER_TEMP/original.json"
+          jq --arg v "$VERSION" '.version = $v | .devDependencies["simple-icons"] = $v' \
+            "$RUNNER_TEMP/original.json" > "$RUNNER_TEMP/updated.json"
+          if ! git diff --quiet "$GITHUB_SHA" HEAD -- build.js build.test.js scripts .node-version .github/workflows/publish.yml; then
+            echo "::error::Build inputs changed on main. Start a fresh release run."
+            exit 1
+          fi
+          if ! (cmp -s package.json "$RUNNER_TEMP/original.json" && git diff --quiet "$GITHUB_SHA" HEAD -- simple-icons.xml) &&
+             ! (cmp -s package.json "$RUNNER_TEMP/updated.json" && cmp -s simple-icons.xml "$RUNNER_TEMP/libraries/simple-icons.xml"); then
+            echo "::error::Build inputs changed on main. Start a fresh release run."
+            exit 1
+          fi
           cp "$RUNNER_TEMP/libraries/simple-icons.xml" simple-icons.xml
-          jq --arg v "$VERSION" '.version = $v | .devDependencies["simple-icons"] = $v' package.json > package.tmp
-          mv package.tmp package.json
+          cp "$RUNNER_TEMP/updated.json" package.json
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config user.name "github-actions[bot]"
           git add simple-icons.xml package.json
