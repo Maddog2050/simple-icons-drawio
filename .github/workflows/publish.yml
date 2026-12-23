@@ -3,30 +3,40 @@ on:
   schedule:
     - cron: '0 0 * * 1-5'
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and verify artifacts without pushing or publishing
+        type: boolean
+        default: false
 
-concurrency: release
+concurrency: ${{ inputs.dry_run && format('release-dry-{0}', github.run_id) || 'release' }}
 
 jobs:
-  release:
+  build:
+    if: github.ref == 'refs/heads/main' || inputs.dry_run
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: main
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .node-version
       - name: Check for a new Simple Icons release
         id: check
         env:
+          DRY_RUN: ${{ inputs.dry_run }}
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(npm view simple-icons version)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           published=$(gh release view --json tagName --jq .tagName)
-          if [[ "$version" != "$published" ]]; then
+          if [[ "$DRY_RUN" == true || "$version" != "$published" ]]; then
             echo "version=$version" >> "$GITHUB_OUTPUT"
           fi
       - name: Build library
@@ -39,19 +49,83 @@ jobs:
           npm test
           npm run build
           npm run build:partials
-      - name: Update main and publish library
+          python3 scripts/validate-libraries.py
+      - name: Upload validated libraries
         if: steps.check.outputs.version
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: libraries-${{ github.run_attempt }}
+          path: |
+            simple-icons.xml
+            dist/partials/*.xml
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    needs: build
+    if: needs.build.outputs.version && needs.build.outputs.artifact
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/libraries
+      - name: Verify downloaded libraries
+        working-directory: ${{ runner.temp }}/libraries
+        run: python3 -I "$GITHUB_WORKSPACE/scripts/validate-libraries.py"
+
+  publish:
+    needs: [build, verify]
+    if: github.ref == 'refs/heads/main' && !inputs.dry_run
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/libraries
+      - name: Update main and publish library
         env:
-          VERSION: ${{ steps.check.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          # A retry may already include our version bump. Never overwrite newer build inputs.
+          git merge-base --is-ancestor "$GITHUB_SHA" HEAD
+          git show "$GITHUB_SHA:package.json" > "$RUNNER_TEMP/original.json"
+          jq --arg v "$VERSION" '.version = $v | .devDependencies["simple-icons"] = $v' \
+            "$RUNNER_TEMP/original.json" > "$RUNNER_TEMP/updated.json"
+          if ! git diff --quiet "$GITHUB_SHA" HEAD -- build.js build.test.js scripts .node-version .github/workflows/publish.yml; then
+            echo "::error::Build inputs changed on main. Start a fresh release run."
+            exit 1
+          fi
+          if ! (cmp -s package.json "$RUNNER_TEMP/original.json" && git diff --quiet "$GITHUB_SHA" HEAD -- simple-icons.xml) &&
+             ! (cmp -s package.json "$RUNNER_TEMP/updated.json" && cmp -s simple-icons.xml "$RUNNER_TEMP/libraries/simple-icons.xml"); then
+            echo "::error::Build inputs changed on main. Start a fresh release run."
+            exit 1
+          fi
+          cp "$RUNNER_TEMP/libraries/simple-icons.xml" simple-icons.xml
+          cp "$RUNNER_TEMP/updated.json" package.json
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config user.name "github-actions[bot]"
           git add simple-icons.xml package.json
           if ! git diff --cached --quiet; then
             git commit -m "chore(deps): update Simple Icons to $VERSION"
           fi
-          git push origin HEAD:main
-          gh release create "$VERSION" simple-icons.xml dist/partials/*.xml --target "$(git rev-parse HEAD)" \
+          git push origin HEAD:refs/heads/main
+          gh release create "$VERSION" simple-icons.xml "$RUNNER_TEMP"/libraries/dist/partials/*.xml --target "$(git rev-parse HEAD)" \
             --title "Release $VERSION" \
             --notes "See https://github.com/simple-icons/simple-icons/releases/tag/$VERSION"
