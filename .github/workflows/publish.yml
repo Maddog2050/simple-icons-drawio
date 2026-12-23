@@ -3,12 +3,17 @@ on:
   schedule:
     - cron: '0 0 * * 1-5'
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and verify artifacts without pushing or publishing
+        type: boolean
+        default: false
 
 concurrency: release
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || inputs.dry_run
     outputs:
       version: ${{ steps.check.outputs.version }}
       artifact: ${{ steps.upload.outputs.artifact-id }}
@@ -25,12 +30,13 @@ jobs:
       - name: Check for a new Simple Icons release
         id: check
         env:
+          DRY_RUN: ${{ inputs.dry_run }}
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(npm view simple-icons version)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           published=$(gh release view --json tagName --jq .tagName)
-          if [[ "$version" != "$published" ]]; then
+          if [[ "$DRY_RUN" == true || "$version" != "$published" ]]; then
             echo "version=$version" >> "$GITHUB_OUTPUT"
           fi
       - name: Build library
@@ -64,6 +70,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: ${{ github.ref == 'refs/heads/main' && !inputs.dry_run }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           artifact-ids: ${{ needs.build.outputs.artifact }}
@@ -73,6 +81,7 @@ jobs:
         working-directory: ${{ runner.temp }}/libraries
         run: python3 -I "$GITHUB_WORKSPACE/scripts/validate-libraries.py"
       - name: Update main and publish library
+        if: github.ref == 'refs/heads/main' && !inputs.dry_run
         env:
           VERSION: ${{ needs.build.outputs.version }}
           GH_TOKEN: ${{ github.token }}
