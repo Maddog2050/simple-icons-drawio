@@ -18,7 +18,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version-file: .node-version
       - name: Check for a new Simple Icons release
         id: check
         env:
@@ -37,7 +37,9 @@ jobs:
         run: |
           npm pkg set "version=$VERSION" "devDependencies.simple-icons=$VERSION"
           npm install --ignore-scripts --no-audit --no-fund
+          npm test
           npm run build
+          npm run build:partials
       - name: Update branches and publish library
         if: steps.check.outputs.version
         env:
@@ -53,6 +55,6 @@ jobs:
           git checkout master
           git merge develop -m "chore(release): merge develop for $VERSION"
           git push --atomic origin develop master
-          gh release create "$VERSION" simple-icons.xml --target "$(git rev-parse HEAD)" \
+          gh release create "$VERSION" simple-icons.xml dist/partials/*.xml --target "$(git rev-parse HEAD)" \
             --title "Release $VERSION" \
             --notes "See https://github.com/simple-icons/simple-icons/releases/tag/$VERSION"
