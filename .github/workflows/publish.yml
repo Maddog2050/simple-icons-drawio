@@ -48,10 +48,10 @@ jobs:
           git config user.name "github-actions[bot]"
           git add simple-icons.xml package.json
           if ! git diff --cached --quiet; then
-            git commit -m "Update Simple Icons to $VERSION"
+            git commit -m "chore(deps): update Simple Icons to $VERSION"
           fi
           git checkout master
-          git merge develop -m "Release $VERSION"
+          git merge develop -m "chore(release): merge develop for $VERSION"
           git push --atomic origin develop master
           gh release create "$VERSION" simple-icons.xml --target "$(git rev-parse HEAD)" \
             --title "Release $VERSION" \
