@@ -1,87 +1,58 @@
 name: Release
 on:
   schedule:
-    - cron: 0 0 * * 1,2,3,4,5
+    - cron: '0 0 * * 1-5'
   workflow_dispatch:
+
+concurrency: release
 
 jobs:
   release:
-    name: Release
     runs-on: ubuntu-latest
     permissions:
-      contents: 'write'
+      contents: write
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
         with:
-          # Ensure we are checked out on the develop branch
           ref: develop
-          # Ensure custom credentials are used when pushing
-          persist-credentials: false
-          # Fetch everything so we can checkout master
           fetch-depth: 0
-      - name: Use NodeJS v18
-        uses: actions/setup-node@v3
+      - uses: actions/setup-node@v7
         with:
-          node-version: 18.x
-      - name: Compare release versions
-        id: get-releases
-        run: |
-          simple_icons_version="$(curl --retry 5 -s https://api.github.com/repos/simple-icons/simple-icons/releases/latest | jq -r .tag_name)"
-          echo "::set-output name=si::$simple_icons_version"
-          echo "::set-output name=lib::$(cat package.json | grep '"version":' | cut -d'"' -f4)"
-      - name: Bump version
-        if: steps.get-releases.outputs.lib != steps.get-releases.outputs.si
-        run: |
-          sed -i 's/"version": "${{ steps.get-releases.outputs.lib }}",/"version": "${{ steps.get-releases.outputs.si }}",/' package.json
-          sed -i 's/"simple-icons": "${{ steps.get-releases.outputs.lib }}"/"simple-icons": "${{ steps.get-releases.outputs.si }}"/' package.json
-          sed -i 's/${{ steps.get-releases.outputs.lib }}/${{ steps.get-releases.outputs.si }}/g' README.md
-      - name: Install dependencies
-        if: steps.get-releases.outputs.lib != steps.get-releases.outputs.si
-        run: npm install
-      - name: Build library
-        if: steps.get-releases.outputs.lib != steps.get-releases.outputs.si
-        run: npm run build
-      - name: Commit
-        if: steps.get-releases.outputs.lib != steps.get-releases.outputs.si
-        run: |
-          set -e
-          # Set up git credential
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git config --global user.name "github-actions[bot]"
-          # Create a version bump commit
-          git add simple-icons.xml package.json build.js README.md .editorconfig .gitignore images .github
-          git commit -m "Version bump"
-          # Merge develop into master
-          git checkout master
-          git merge develop -m "Release ${{ steps.get-releases.outputs.si }}"
-          # Set up remote using a Personal Access Token
-          git remote remove origin
-          git remote add origin https://x-access-token:${{secrets.RELEASE_TOKEN}}@github.com/$GITHUB_REPOSITORY
-          # Push develop first, to prevent conflicts with parallel activity
-          git push origin develop
-          # Push master only after develop was safely pushed
-          git push origin master
-      - name: Create and push git tag
-        if: steps.get-releases.outputs.lib != steps.get-releases.outputs.si
-        run: |
-          set -e
-          tag="${{ steps.get-releases.outputs.si }}"
-          git tag -a "${tag}" -m ""
-          git push origin "${tag}"
-      - name: Create GitHub release
-        if: steps.get-releases.outputs.lib != steps.get-releases.outputs.si
-        id: create-release
-        uses: actions/create-release@v1.1.4
+          node-version: 24
+      - name: Check for a new Simple Icons release
+        id: check
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: ${{ steps.get-releases.outputs.si }}
-          release_name: Release ${{ steps.get-releases.outputs.si }}
-          body: |
-            See https://github.com/simple-icons/simple-icons/releases/tag/${{ steps.get-releases.outputs.si }}
-      - name: Upload release asset
-        if: steps.get-releases.outputs.lib != steps.get-releases.outputs.si
-        uses: shogo82148/actions-upload-release-asset@v1
-        with:
-          upload_url: ${{ steps.create-release.outputs.upload_url }}
-          asset_path: simple-icons.xml
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(npm view simple-icons version)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          published=$(gh release view --json tagName --jq .tagName)
+          if [[ "$version" != "$published" ]]; then
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build library
+        if: steps.check.outputs.version
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          npm pkg set "version=$VERSION" "devDependencies.simple-icons=$VERSION"
+          npm install --ignore-scripts --no-audit --no-fund
+          npm run build
+      - name: Update branches and publish library
+        if: steps.check.outputs.version
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git add simple-icons.xml package.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Update Simple Icons to $VERSION"
+          fi
+          git checkout master
+          git merge develop -m "Release $VERSION"
+          git push --atomic origin develop master
+          gh release create "$VERSION" simple-icons.xml --target "$(git rev-parse HEAD)" \
+            --title "Release $VERSION" \
+            --notes "See https://github.com/simple-icons/simple-icons/releases/tag/$VERSION"
