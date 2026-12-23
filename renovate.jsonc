@@ -12,6 +12,20 @@
       "matchCurrentVersion": "!/^0/",
       "automerge": true,
       "ignoreTests": true
+    },
+    {
+      "description": "Leave Simple Icons versioning to the scheduled release workflow",
+      "matchManagers": ["npm"],
+      "matchPackageNames": ["simple-icons"],
+      "enabled": false
+    },
+    {
+      "description": "Merge Node.js minor and patch updates after CI passes",
+      "matchManagers": ["nodenv"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true,
+      "platformAutomerge": false,
+      "ignoreTests": false
     }
   ],
   "customManagers": []
