@@ -6,7 +6,7 @@
 
 import fs from "node:fs";
 import zlib from "node:zlib";
-import * as icons from "simple-icons/icons";
+import * as icons from "simple-icons";
 
 const SVG_TITLE_EXPR = /<title>([^<]+)</;
 
@@ -34,7 +34,7 @@ const mxGraph = (svg) => {
     `verticalLabelPosition=bottom;` +
     `verticalAlign=top;` +
     `aspect=fixed;` +
-    `image=data:image/svg+xml,${new Buffer.from(svg).toString("base64")};` +
+    `image=data:image/svg+xml,${Buffer.from(svg).toString("base64")};` +
     `"` +
     ` vertex="1"` +
     ` parent="1"` +
