@@ -1,6 +1,6 @@
 {
   "name": "simple-icons-drawio",
-  "version": "16.41.0",
+  "version": "16.42.0",
   "scripts": {
     "build": "node build.js",
     "build:partials": "node build.js --partials",
@@ -14,7 +14,7 @@
   },
   "license": "BSD-3-Clause",
   "devDependencies": {
-    "simple-icons": "16.41.0"
+    "simple-icons": "16.42.0"
   },
   "type": "module"
 }
